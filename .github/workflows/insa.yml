@@ -1,0 +1,37 @@
+name: Insa Notify
+
+on:
+  schedule:
+    # KST 07:13 ~ 20:13 매시간 (UTC 22~23시, 0~11시)
+    - cron: "13 22,23,0-11 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write   # 이미 보낸 기사 목록(insa/seen.json) 저장용
+
+concurrency:
+  group: insa-notify
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests
+      - name: Run notifier
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python insa/insa_notify.py
+      - name: Save state
+        run: |
+          git add insa/seen.json 2>/dev/null || exit 0
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "insa: 발송 기록 갱신"
+          git pull --rebase
+          git push
