@@ -1,0 +1,39 @@
+name: IPO Notify
+
+on:
+  schedule:
+    # KST 08:11 ~ 21:41, 30분 간격. 붐비는 정각과 30분을 피한다. (GitHub 사정으로 늦어질 수 있음)
+    - cron: "11,41 23,0-12 * * *"
+  workflow_dispatch: {}   # 수동 실행 버튼
+
+permissions:
+  contents: write   # 바뀐 기준값과 알림 기록(ipo_state.json) 저장
+
+concurrency:
+  group: ipo-notify
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests beautifulsoup4
+      - name: Run notifier
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python ipo_notify.py
+      # 도중에 실패해도 이미 보낸 알림은 기록해 중복 전송을 막는다.
+      - name: Save state
+        if: always()
+        run: |
+          git add ipo_state.json || exit 0
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update IPO notify state"
+          git pull --rebase && git push
