@@ -38,13 +38,18 @@ HEADER = re.compile(r"[\[<【〈(]\s*(?:\S{1,8}\s)?인사\s*[\]>】〉)]|^인사
                     r"(?:그룹|지주|은행|증권|생명|화재|보험|캐피탈|운용|공단|공제회|중앙회)\s*인사$")
 PERSONNEL = re.compile(r"(?:임원|정기|조직개편|경영진|부서장|간부|대규모|핀셋|후속)\S*\s*인사(?!이트|말)|인사\s*(?:발령|단행|실시)|조직\s*개편")
 NOISE = re.compile(r"인사이트|인사말|인사청탁|채용|신입|신규직원|공채|부고|홍보대사|광고\s*모델|앰배서더|앰버서더|목표가|목표주가|특징주|"
-                   r"교체\s*매매|직원몰|뮤지컬|감독|구단|야구|축구|배구|농구|올스타|기아대책|협회장|협의회장|동문회장|주년")
-# 확정된 변동이 아닌 전망·해설·논란 기사. 금융기관은 [전망·해설]로 표시해 보내고, 10대 그룹은 뺀다.
-COMMENTARY = re.compile(r"전망|하마평|관전\s*포인트|노조|논란|의혹|개입|관여|셈법|시험대|갈림길|기로|고비|과제|쟁점|돋보기|"
-                        r"승부수|임박|판가름|D-\d|[까?]\s*$|임하나\s*$")
+                   r"교체\s*매매|직원몰|이사\s*중\s*선임|뮤지컬|감독|구단|야구|축구|배구|농구|올스타|기아대책|협회장|협의회장|동문회장|주년")
+# 발표·확정 전의 중간 과정(후보, 추천, 인선, 예측, 논란)은 보내지 않는다.
+PROCESS = re.compile(
+    r"후보|숏리스트|롱리스트|공모|추천|물망|유력|거론|하마평|전망|관전\s*포인트|면접|\d파전|인선(?!\s*(?:완료|마무리|마쳐))|"
+    r"차기(?![^,…·]{0,12}(?:에|로)\s)|논란|의혹|개입|관여|셈법|시험대|갈림길|기로|고비|승부수|임박|판가름|변수|가닥|수순|"
+    r"앞두고|앞둔|연임\s*위해|도전|표류|촉각|안갯속|오리무중|노조|D-\d|[까?]\s*$|[까냐]\s*[\[…]|임하나\s*$")
+# 확정된 인사를 다루지만 평가·해설 위주인 기사. 발표 기사가 따로 있으므로 보내지 않는다.
+ANALYSIS = re.compile(
+    r"과제|쟁점|돋보기|인사추적|이유|[왜號]|역설|어깨|평가|분석|해설|배경|의미|칼럼|사설|기자수첩|포커스|리더십|CEONEWS|Who|"
+    r"힘\s*싣|힘\s*실|방점|무게|안정\s*택|청사진|시너지|약진|격차|키운다|굳힐|맡긴다|아니었다|시대|미래|이슈|\[20\d\d\s")
 # senior_only 업권(10대 그룹)은 사장급 이상만 알린다.
-SENIOR = re.compile(r"(?<!부)사장|회장|대표이사|대표(?!팀|적|단|작)|CEO|최고경영자|사령탑")
-CANDIDATE = re.compile(r"후보|숏리스트|롱리스트|공모|인선|물망|유력")
+SENIOR = re.compile(r"(?<!부)(?:사장|행장)|회장|대표이사|대표(?!팀|적|단|작)|CEO|최고경영자|사령탑")
 APPOINTED = re.compile(r"(?:회장|행장|사장|대표|이사장|본부장|CEO|CIO)에\s*['‘\"“]?[가-힣]{2,4}")
 
 
@@ -72,31 +77,25 @@ def match_institution(title, aliases):
     return best and best[1:]
 
 
-def classify(title, aliases, senior_only=False):
-    """'인사' / '후보' / '전망·해설' / None(인사 기사가 아님).
+def is_confirmed(title, aliases, senior_only=False):
+    """발표·확정된 인사 기사면 True.
 
     금융기관은 본부장 등 직급과 관계없이 넓게, 10대 그룹(senior_only)은 사장급 이상만 잡는다.
     """
     if senior_only and not SENIOR.search(title):
-        return None
+        return False
     if HEADER.search(title):
-        return "인사"
-    if NOISE.search(title):
-        return None
+        return True
+    if NOISE.search(title) or PROCESS.search(title) or ANALYSIS.search(title):
+        return False
     has_role = re.search(ROLE, title)
-    changed = PERSONNEL.search(title) or APPOINTED.search(title) or (has_role and re.search(CHANGE, title))
-    if not changed and not senior_only:
-        changed = HIRED.search(title) and people(title, aliases)
-    candidate = has_role and CANDIDATE.search(title)
-    if not (changed or candidate):
-        return None
-    if COMMENTARY.search(title):
-        return None if senior_only else "전망·해설"
-    return "후보" if candidate else "인사"
+    if PERSONNEL.search(title) or APPOINTED.search(title) or (has_role and re.search(CHANGE, title)):
+        return True
+    return not senior_only and bool(HIRED.search(title) and people(title, aliases))
 
 
 SURNAMES = "김이박최정강조윤장임한오서신권황안송류유홍전고문손양배백허남심노곽성차주우구민진지엄원천방공현함변염추도석선설마길위표명기반왕금옥육인맹제모탁국빈"
-PERSON = re.compile(rf"(?<![가-힣])([{SURNAMES}][가-힣]{{2}})(?=[은는이가을를과와의]?(?![가-힣]))")
+PERSON = re.compile(rf"(?<![가-힣])([{SURNAMES}][가-힣][^\W\d_에는의을를a-zA-Z])(?=[은는이가을를과와의]?(?![가-힣]))")
 NOT_PERSON = {"마지막", "안정에", "성장축", "인사의", "이사회", "이사장", "전문가", "지주사", "금융권", "안정성", "조직원", "전무이", "상무이", "정기적", "공제회", "주주총", "성장성",
               "전담체", "전략적", "신사업", "인공지", "고객사", "임원진", "임원급", "지점장", "이사직", "한국투", "우리금", "신한금", "차세대"}
 
@@ -109,25 +108,29 @@ def people(title, aliases):
 
 
 def is_repeat(item, earlier, aliases):
-    """같은 인사를 다룬 기사가 이미 있으면 True. item/earlier: name, title, kind, at(datetime)."""
-    header, names = bool(HEADER.search(item["title"])), people(item["title"], aliases)
+    """같은 인사를 다룬 기사가 이미 있으면 True. item/earlier: name, title, at(datetime)."""
+    names = people(item["title"], aliases)
+    header, senior = HEADER.search(item["title"]), SENIOR.search(item["title"])
     known = set()
     for old in earlier:
-        same_institution = old["name"] == item["name"]
-        if same_institution and similar(old["title"], item["title"]):
-            return True
-        if old["kind"] != item["kind"]:
-            continue  # 후보 추천 뒤의 확정 소식은 다시 알린다.
         old_names = people(old["title"], aliases)
         known |= old_names
+        if old["name"] != item["name"]:
+            continue
         age = abs(item["at"] - old["at"])
-        if header:
-            # 발령 명단([인사])은 가장 중요하므로 하루 안의 다른 명단이 있을 때만 뺀다.
-            if same_institution and HEADER.search(old["title"]) and age < timedelta(days=1):
+        if similar(old["title"], item["title"]):
+            # '[인사] ○○은행'처럼 제목이 늘 같은 명단은 며칠 뒤 새 발령일 수 있다.
+            if not header or names or age < timedelta(days=1):
                 return True
-        elif same_institution and not names and age < timedelta(days=3):
+        if names & old_names and age < timedelta(days=3):
             return True
-    return not header and bool(names) and names <= known
+        if not header and not names and age < timedelta(days=3):
+            return True
+        # 같은 날 나온 발령 명단과 그 내용을 풀어 쓴 기사는 하나만 보낸다. 사장급 소식은 따로 알린다.
+        if (header or HEADER.search(old["title"])) and age < timedelta(days=1):
+            if not senior or SENIOR.search(old["title"]):
+                return True
+    return bool(names) and names <= known
 
 
 def bigrams(text):
@@ -190,21 +193,23 @@ def collect(config):
 def select_new(items, config, aliases, seen, now):
     """인사 기사만 고르고, 이미 보냈거나 같은 내용인 기사는 뺀다."""
     earlier = [{**s, "at": datetime.fromisoformat(s["at"])} for s in seen]
-    chosen = []
-    # 발령 명단([인사])을 먼저, 그다음 보도 순으로 본다.
-    for item in sorted(items, key=lambda i: (not HEADER.search(i["title"]), i["published"])):
+    found = []
+    for item in items:
         if now - item["published"] > LOOKBACK or "블로그" in item["title"] + item["source"]:
             continue
         institution = match_institution(item["title"], aliases)
         if not institution:
             continue
         name, category = institution
-        kind = classify(item["title"], aliases, config[category].get("senior_only", False))
-        if not kind:
-            continue
-        found = {**item, "kind": kind, "name": name, "category": category, "at": item["published"]}
-        if not is_repeat(found, earlier + chosen, aliases):
-            chosen.append(found)
+        if is_confirmed(item["title"], aliases, config[category].get("senior_only", False)):
+            found.append({**item, "name": name, "category": category, "at": item["published"]})
+    # 발령 명단([인사]), 일반 기사 순으로, 그 안에서는 인물이 많이 나온 것과 먼저 보도된 것을 고른다.
+    found.sort(key=lambda i: (not i["title"].startswith("[인사]"), not HEADER.search(i["title"]),
+                              -len(people(i["title"], aliases)), i["published"]))
+    chosen = []
+    for item in found:
+        if not is_repeat(item, earlier + chosen, aliases):
+            chosen.append(item)
     return chosen
 
 
@@ -215,9 +220,8 @@ def build_messages(chosen, categories, now):
         if group:
             lines.append(f"\n<b>■ {html.escape(category)}</b>")
         for item in sorted(group, key=lambda c: c["name"]):
-            tag = "" if item["kind"] == "인사" else f"[{item['kind']}] "
             lines.append(
-                f"• <b>{html.escape(item['name'])}</b> {tag}"
+                f"• <b>{html.escape(item['name'])}</b> "
                 f"<a href=\"{html.escape(item['link'])}\">{html.escape(item['title'])}</a>"
                 f" ({html.escape(item['source'])})"
             )
@@ -263,7 +267,7 @@ def main():
     for message in messages:
         send(os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHAT_ID"], message)
         time.sleep(1)
-    seen += [{"name": c["name"], "title": c["title"], "kind": c["kind"], "at": c["at"].isoformat()} for c in chosen]
+    seen += [{"name": c["name"], "title": c["title"], "at": c["at"].isoformat()} for c in chosen]
     STATE_FILE.write_text(json.dumps(seen, ensure_ascii=False, indent=0) + "\n", encoding="utf-8")
 
 
