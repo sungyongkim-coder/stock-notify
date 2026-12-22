@@ -1,0 +1,11 @@
+{
+ "criteria": {
+  "competition": 500.0,
+  "lockup": 5.0,
+  "float": 35.0
+ },
+ "show_rejected": true,
+ "update_offset": 0,
+ "items": {},
+ "week": "2026-W52"
+}
