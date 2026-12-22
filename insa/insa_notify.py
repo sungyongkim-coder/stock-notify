@@ -163,12 +163,16 @@ def parse_feed(content):
 
 
 def fetch(query):
-    response = requests.get(
-        "https://news.google.com/rss/search",
-        params={"q": query, "hl": "ko", "gl": "KR", "ceid": "KR:ko"},
-        headers={"User-Agent": "Mozilla/5.0"},
-        timeout=20,
-    )
+    for wait in (15, 30, 0):
+        response = requests.get(
+            "https://news.google.com/rss/search",
+            params={"q": query, "hl": "ko", "gl": "KR", "ceid": "KR:ko"},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=20,
+        )
+        if response.status_code != 429:
+            break
+        time.sleep(wait)  # 요청이 몰리면 잠시 쉬었다가 다시 시도한다.
     response.raise_for_status()
     return parse_feed(response.content)
 
@@ -184,7 +188,7 @@ def collect(config):
         except (requests.RequestException, ET.ParseError) as error:
             failures += 1
             print(f"수집 실패: {query}: {error}", file=sys.stderr)
-        time.sleep(1)
+        time.sleep(2)
     if failures == len(queries):
         raise SystemExit("모든 뉴스 검색이 실패했습니다.")
     return items
