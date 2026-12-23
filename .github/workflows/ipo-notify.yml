@@ -2,12 +2,13 @@ name: IPO Notify
 
 on:
   schedule:
-    # KST 08:11 ~ 21:41, 30분 간격. 붐비는 정각과 30분을 피한다. (GitHub 사정으로 늦어질 수 있음)
+    # KST 08:11 ~ 21:41, 30분 간격으로 요청하지만,
+    # GitHub가 예약 실행을 몇 시간씩 미루거나 건너뛰어 실제로는 하루 몇 번만 돌 수 있다.
     - cron: "11,41 23,0-12 * * *"
   workflow_dispatch: {}   # 수동 실행 버튼
 
 permissions:
-  contents: write   # 바뀐 기준값과 알림 기록(ipo_state.json) 저장
+  contents: write   # 바뀐 기준값, 알림 기록, 상장 첫날 성적 저장
 
 concurrency:
   group: ipo-notify
@@ -31,7 +32,7 @@ jobs:
       - name: Save state
         if: always()
         run: |
-          git add ipo_state.json || exit 0
+          git add ipo_state.json ipo_history.json || exit 0
           git diff --cached --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

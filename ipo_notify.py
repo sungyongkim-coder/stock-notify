@@ -11,7 +11,7 @@
 실행:
   python ipo_notify.py             알림 확인 및 명령 처리
   python ipo_notify.py --dry-run   전송과 저장 없이 화면에만 출력
-  python ipo_notify.py --history   기준 시험용 과거 데이터(ipo_history.json) 갱신
+  python ipo_notify.py --history   성적 계산용 과거 데이터(ipo_history.json)를 새로 만듦
 
 주의: 38커뮤니케이션은 비공식 소스라 화면 구성이 바뀌면 조회가 실패할 수 있다.
 """
@@ -257,11 +257,17 @@ def criteria_text(crit) -> str:
             f"유통가능물량 {crit['float']:g}% 이하")
 
 
-def simulate(history, crit) -> str:
-    rows = [h for h in history["items"] if h["first_day_open"] is not None]
-    hit = [h for h in rows if passes(h, crit)]
+def past_year(history, today):
+    """최근 1년 안에 상장한 종목."""
+    since = (today - timedelta(days=365)).isoformat()
+    return [h for h in history["items"] if since <= h["listed"] <= today.isoformat()]
+
+
+def performance(history, crit, today) -> str:
+    rows = past_year(history, today)
+    hit = sorted((h for h in rows if passes(h, crit)), key=lambda h: h["listed"], reverse=True)
     if not hit:
-        return f"지난 상장 {len(rows)}개 중 통과한 종목이 없습니다. 기준이 너무 높을 수 있습니다."
+        return f"최근 1년 상장 {len(rows)}개 중 통과한 종목이 없습니다. 기준이 너무 높을 수 있습니다."
 
     def summary(xs):
         opens = [x["first_day_open"] for x in xs]
@@ -271,14 +277,27 @@ def simulate(history, crit) -> str:
                 f"{sum(closes) / len(xs):+.0f}%, 종가 손실 {loss}개")
 
     names = ", ".join(h["name"] for h in hit[:5])
-    return (f"이 기준이면 지난 상장 {len(rows)}개 중 {len(hit)}개 통과 ({history['asof']} 자료)\n"
+    return (f"최근 1년 상장 {len(rows)}개 중 {len(hit)}개 통과 (공모가 대비, 스팩 제외)\n"
             f"통과: {summary(hit)}\n전체: {summary(rows)}\n최근 통과: {esc(names)}")
+
+
+def report_message(history, crit, today) -> str:
+    """매주 보내는 성적 보고."""
+    week_ago = (today - timedelta(days=7)).isoformat()
+    lines = [f"📊 <b>내 기준 최근 1년 성적</b> ({day(today)})", criteria_text(crit), "",
+             performance(history, crit, today), "", "<b>최근 7일 상장</b>"]
+    recent = [h for h in past_year(history, today) if h["listed"] > week_ago]
+    for h in sorted(recent, key=lambda h: h["listed"]):
+        lines.append(f"{'✅ 통과' if passes(h, crit) else '❌ 미달'} {esc(h['name'])}: "
+                     f"시초가 {h['first_day_open']:+.0f}%, 종가 {h['first_day_close']:+.0f}%")
+    return "\n".join(lines if recent else lines + ["새로 상장한 종목이 없습니다."])
 
 
 # ── 텔레그램 ────────────────────────────────────────────────────────
 class Telegram:
-    def __init__(self, dry_run):
+    def __init__(self, dry_run, silent=False):
         self.dry_run = dry_run
+        self.silent = silent
         self.token = os.environ.get("TELEGRAM_BOT_TOKEN")
         self.chat_id = os.environ.get("TELEGRAM_CHAT_ID")
         if not dry_run and not (self.token and self.chat_id):
@@ -301,7 +320,7 @@ class Telegram:
             print(text + "\n" + "─" * 30)
             return
         self.call("sendMessage", chat_id=self.chat_id, text=text, parse_mode="HTML",
-                  disable_web_page_preview=True)
+                  disable_web_page_preview=True, disable_notification=self.silent)
 
     def commands(self, offset):
         """(다음 offset, 내 대화방에서 온 '/' 명령 목록)"""
@@ -321,11 +340,11 @@ HELP = """<b>사용할 수 있는 명령</b>
 /경쟁률 500  기관 경쟁률 하한
 /확약 5  의무보유확약 하한(%)
 /유통 35  유통가능물량 상한(%)
-/기준  현재 기준과 과거 성적
+/기준  현재 기준과 최근 1년 성적
 /일정  앞으로의 청약 일정
 /탈락 끄기  기준 미달 종목 알림 끄기 (켜기로 다시 켬)
 
-명령은 다음 확인 때 처리되어 답이 오기까지 보통 30분 안팎 걸립니다."""
+명령은 다음 확인 때 처리됩니다. 자동 실행이 밀리면 답이 몇 시간 늦을 수 있습니다."""
 
 SETTINGS = {"경쟁률": ("competition", 0, 10000), "확약": ("lockup", 0, 100), "유통": ("float", 0, 100)}
 
@@ -340,9 +359,9 @@ def handle_command(text, state, history, schedule, today):
         if value is None or arg.startswith("-") or not low <= value <= high:
             return f"{low}에서 {high} 사이의 숫자를 함께 보내 주세요. 예: /{name} {crit[key]:g}"
         crit[key] = value
-        return f"기준을 바꿨습니다.\n{criteria_text(crit)}\n\n{simulate(history, crit)}"
+        return f"기준을 바꿨습니다.\n{criteria_text(crit)}\n\n{performance(history, crit, today)}"
     if name == "기준":
-        return f"<b>현재 기준</b>\n{criteria_text(crit)}\n\n{simulate(history, crit)}"
+        return f"<b>현재 기준</b>\n{criteria_text(crit)}\n\n{performance(history, crit, today)}"
     if name == "일정":
         rows = sorted((v for v in schedule.values() if v[2] >= today), key=lambda v: v[1])
         lines = [f"• {period(v[1:3])} {esc(v[0])} / {esc(v[3])}" for v in rows]
@@ -358,8 +377,9 @@ def is_spac(name) -> bool:
     return "스팩" in name
 
 
-def run(dry_run=False, today=None, tg=None):
-    today = today or datetime.now(KST).date()
+def run(dry_run=False, now=None, tg=None):
+    now = now or datetime.now(KST)
+    today = now.date()
     state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
     first_run = not state
     state.setdefault("criteria", dict(DEFAULT_CRITERIA))
@@ -369,17 +389,19 @@ def run(dry_run=False, today=None, tg=None):
     # 공개 저장소의 예약 실행은 60일간 변경이 없으면 멈춘다. 매주 한 번 값이 바뀌게 둔다.
     state["week"] = today.strftime("%G-W%V")
     history = json.loads(HISTORY_FILE.read_text())
-    tg = tg or Telegram(dry_run)
+    tg = tg or Telegram(dry_run, silent=not 8 <= now.hour < 22)  # 밤에는 소리 없이 보낸다
 
     def save():
         if not dry_run:
             STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1) + "\n")
 
     schedule = subscription_schedule()
+    if update_history(history, now) and not dry_run:
+        write_history(history)
 
     if first_run:
         tg.send(f"🔔 공모주 청약 알림을 시작합니다.\n\n{criteria_text(state['criteria'])}\n\n"
-                f"{simulate(history, state['criteria'])}\n\n{HELP}")
+                f"{performance(history, state['criteria'], today)}\n\n{HELP}")
 
     state["update_offset"], commands = tg.commands(state["update_offset"])
     for text in commands:
@@ -406,14 +428,22 @@ def run(dry_run=False, today=None, tg=None):
         items[r["no"]] = {
             "name": r["name"], "recommended": ok, "brokers": r["brokers"],
             "start": plan[1].isoformat(), "end": plan[2].isoformat(),
-            # 추천 당일이 청약 첫날이면 같은 내용을 두 번 보내지 않는다.
-            "reminded": ["start"] if ok and plan[1] <= today else [],
+            # 청약 전날 이후에 추천했으면 같은 내용을 두 번 보내지 않는다.
+            "reminded": ["start"] if ok and plan[1] - timedelta(days=1) <= today else [],
         }
         save()
     if rejected and state["show_rejected"]:
         tg.send("<b>기준 미달 종목</b>\n" + "\n".join(rejected) + "\n\n기준을 바꾸려면 /도움말")
 
-    # 추천한 종목의 청약 첫날과 상장일 알림
+    # 매주 금요일 18시 이후 첫 실행 때 성적을 보고한다. 실행이 밀려도 한 주에 한 번 나간다.
+    closed_day = (now - timedelta(hours=18)).date()
+    friday = (closed_day - timedelta(days=(closed_day.weekday() - 4) % 7)).isoformat()
+    if state.get("last_report", "") < friday:
+        tg.send(report_message(history, crit, today))
+        state["last_report"] = friday
+        save()
+
+    # 추천한 종목의 청약과 상장일 알림. 실행이 몇 시간 밀릴 수 있어 청약은 전날부터 알린다.
     for no, it in list(items.items()):
         if not it["recommended"]:
             if date.fromisoformat(it["end"]) < today:
@@ -422,7 +452,7 @@ def run(dry_run=False, today=None, tg=None):
         if no in schedule:  # 일정 변경 반영
             it["start"], it["end"] = (d.isoformat() for d in schedule[no][1:3])
         start, end = date.fromisoformat(it["start"]), date.fromisoformat(it["end"])
-        if start <= today <= end and "start" not in it["reminded"]:
+        if start - timedelta(days=1) <= today <= end and "start" not in it["reminded"]:
             tg.send(f"📝 <b>{esc(it['name'])}</b> 청약 {period([start, end])}\n{esc(it['brokers'])}")
             it["reminded"].append("start")
             save()
@@ -437,29 +467,65 @@ def run(dry_run=False, today=None, tg=None):
     save()
 
 
-def build_history(pages=5):
-    """최근 수요예측 종목의 기준값과 상장 첫날 성적을 모은다."""
-    opens = {}
-    for page in range(1, pages + 2):
-        for no, c in list_rows(f"index.htm?o=nw&page={page}", "신규상장종목"):
-            opens[c[0]] = (c[4], c[6], c[8])
-    rows = [r for page in range(1, pages + 1) for r in forecast_results(page)
-            if not is_spac(r["name"]) and r["competition"] is not None]
-
-    def add_result(r):
-        price, opened, closed = (number(x) for x in opens.get(r["name"], ("", "", "")))
-        listed = bool(price and opened and closed)
-        return {
-            "name": r["name"], "competition": r["competition"], "lockup": r["lockup"],
-            "float": float_ratio(fetch(f"?o=v&no={r['no']}")),
-            "first_day_open": round((opened / price - 1) * 100, 1) if listed else None,
-            "first_day_close": round((closed / price - 1) * 100, 1) if listed else None,
+def listings(page=1):
+    """신규상장 목록에서 첫날 종가까지 나온 종목. {종목번호: 상장일과 공모가 대비 수익률}"""
+    out = {}
+    for no, c in list_rows(f"index.htm?o=nw&page={page}", "신규상장종목"):
+        price, opened, closed = number(c[4]), number(c[6]), number(c[8])
+        if is_spac(c[0]) or not (price and opened and closed):
+            continue
+        out[no] = {
+            "listed": dates_in(c[1])[0].isoformat(),
+            "first_day_open": round((opened / price - 1) * 100, 1),
+            "first_day_close": round((closed / price - 1) * 100, 1),
         }
+    return out
 
+
+def history_item(r, result):
+    return {"no": r["no"], "name": r["name"], "competition": r["competition"],
+            "lockup": r["lockup"], "float": float_ratio(fetch(f"?o=v&no={r['no']}")), **result}
+
+
+def write_history(history):
+    history["items"].sort(key=lambda h: h["listed"], reverse=True)
+    HISTORY_FILE.write_text(json.dumps(history, ensure_ascii=False, indent=1) + "\n")
+
+
+def update_history(history, now) -> bool:
+    """새로 상장한 종목의 첫날 성적을 더한다. 바뀐 것이 있으면 True."""
+    known = {h["no"]: h for h in history["items"]}
+    # 상장 당일 값은 장이 끝난 뒤에만 쓴다.
+    last_closed = (now - timedelta(hours=16)).date().isoformat()
+    new, changed = {}, False
+    for no, result in listings().items():
+        if result["listed"] > last_closed:
+            continue
+        if no not in known:
+            new[no] = result
+        elif any(known[no][k] != v for k, v in result.items()):
+            known[no].update(result)
+            changed = True
+    page = 1
+    while new and page <= 5:
+        for r in forecast_results(page):
+            if r["no"] in new and r["competition"] is not None:
+                history["items"].append(history_item(r, new.pop(r["no"])))
+                changed = True
+        page += 1
+    for no in new:
+        print(f"[경고] {no}번 종목의 수요예측 결과가 없어 성적에서 뺍니다.", file=sys.stderr)
+    return changed
+
+
+def build_history(pages=6):
+    """최근 1년 남짓한 상장 종목의 기준값과 첫날 성적을 처음부터 모은다."""
     with ThreadPoolExecutor(4) as pool:
-        items = list(pool.map(add_result, rows))
-    out = {"asof": datetime.now(KST).date().isoformat(), "items": items}
-    HISTORY_FILE.write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n")
+        results = {no: v for part in pool.map(listings, range(1, pages + 1)) for no, v in part.items()}
+        rows = [r for part in pool.map(forecast_results, range(1, pages + 1)) for r in part
+                if r["no"] in results and r["competition"] is not None]
+        items = list(pool.map(lambda r: history_item(r, results[r["no"]]), rows))
+    write_history({"items": items})
     print(f"{len(items)}개 저장, 유통가능물량 없음 {sum(i['float'] is None for i in items)}개")
 
 
