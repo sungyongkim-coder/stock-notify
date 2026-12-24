@@ -17,6 +17,11 @@
   '장중 5% 변동 즉시 알림'은 불가능하다. 여기서의 5% 판정은
   '그날 시가 대비 종가 변동'을 장 마감 후에 계산한 것이다.
 
+당일 데이터:
+  KRX Open API 는 그날 데이터를 당일 밤까지도 주지 않고 다음 날에야 제공한다.
+  그래서 네이버에 더 최근 거래일의 마감 시세가 있으면 그 값을 쓰고,
+  네이버 조회가 실패하면 KRX 의 최근 영업일 데이터를 보낸다.
+
 라이브러리 응답 형태: {"OutBlock_1": [ {필드명: 값, ...}, ... ]}
 """
 
@@ -27,6 +32,8 @@ from datetime import datetime, timedelta
 
 import requests
 from pykrx_openapi import KRXOpenAPI, KRXAuthenticationError, KRXNetworkError
+
+from stock_notify_open import HEADERS, KST, fetch_today_and_prev
 
 # 요청 타임아웃(초)과 재시도 횟수
 REQUEST_TIMEOUT = 120
@@ -103,6 +110,60 @@ def find_record(records: list, code: str):
         if val is not None and code in str(val):
             return rec
     return None
+
+
+# 정규장은 15:30 에 끝난다. 그 전의 당일 봉은 종가가 아니므로 쓰지 않는다.
+CLOSE_TIME = "1540"
+NAVER_REALTIME_URL = "https://polling.finance.naver.com/api/realtime/domestic/stock/{code}"
+
+
+def fetch_naver_value(code: str, date_str: str):
+    """네이버 실시간 시세에서 date_str 의 거래대금(원)을 구한다. 확인할 수 없으면 None."""
+    try:
+        r = requests.get(NAVER_REALTIME_URL.format(code=code), headers=HEADERS, timeout=15)
+        r.raise_for_status()
+        data = r.json()["datas"][0]
+        if data["localTradedAt"][:10].replace("-", "") != date_str:
+            return None
+        return float(str(data["accumulatedTradingValueRaw"]).replace(",", ""))
+    except Exception as e:
+        print(f"[경고] {code} 거래대금 조회 실패: {type(e).__name__}", file=sys.stderr)
+        return None
+
+
+def fetch_naver_close(pairs, now):
+    """네이버의 최근 마감 시세를 (날짜, {코드: KRX 와 같은 필드명의 dict})로 반환."""
+    bars = {}
+    for code, _ in pairs:
+        for bar in fetch_today_and_prev(code):
+            if not bar or len(bar) < 6:
+                continue
+            if str(bar[0]) == f"{now:%Y%m%d}" and f"{now:%H%M}" < CLOSE_TIME:
+                continue  # 아직 장중이면 하루 전 봉을 쓴다.
+            bars[code] = bar
+            break
+    if not bars:
+        return None, {}
+    date_str = max(str(bar[0]) for bar in bars.values())
+    return date_str, {
+        code: {
+            "TDD_OPNPRC": bar[1],
+            "TDD_CLSPRC": bar[4],
+            "ACC_TRDVOL": bar[5],
+            "ACC_TRDVAL": fetch_naver_value(code, date_str),
+        }
+        for code, bar in bars.items() if str(bar[0]) == date_str
+    }
+
+
+def apply_naver(records, codes, quotes):
+    """KRX 레코드에서 관심 종목만 골라 시세를 네이버 값으로 바꾼다. (종목명·시장 구분은 KRX 것)"""
+    result = []
+    for code in codes:
+        rec = find_record(records, code)
+        if rec is not None and code in quotes:
+            result.append({**rec, **quotes[code]})
+    return result
 
 
 def build_message(pairs, date_str, kospi_records, kosdaq_records) -> str:
@@ -200,6 +261,15 @@ def main():
             kosdaq_resp = call_with_retry(client.get_kosdaq_stock_daily_trade, candidate)
             kosdaq_records = get_records(kosdaq_resp)
             break
+
+    # KRX 보다 최근 거래일의 마감 시세가 네이버에 있으면 그것으로 바꾼다.
+    if date_str is not None:
+        naver_date, quotes = fetch_naver_close(pairs, datetime.now(KST))
+        if naver_date and naver_date > date_str:
+            codes = [code for code, _ in pairs]
+            kospi_records = apply_naver(kospi_records, codes, quotes)
+            kosdaq_records = apply_naver(kosdaq_records, codes, quotes)
+            date_str = naver_date
 
     if date_str is None:
         print("[에러] 최근 5일 내 거래 데이터를 찾지 못했습니다.", file=sys.stderr)

@@ -17,7 +17,11 @@
 
 import os
 import sys
+from datetime import datetime, timedelta, timezone
+
 import requests
+
+KST = timezone(timedelta(hours=9))
 
 # 네이버 차트 JSON (일봉). 당일 봉은 [날짜, 시가, 고가, 저가, 현재가, 거래량, ...]
 CHART_URL = (
@@ -59,11 +63,10 @@ def parse_sise_json(text: str):
 
 
 def fetch_today_and_prev(code: str):
-    """(오늘봉, 전일봉) 튜플을 반환. 실패 시 (None, None)."""
-    from datetime import datetime, timedelta
-
-    end = datetime.now().strftime("%Y%m%d")
-    start = (datetime.now() - timedelta(days=14)).strftime("%Y%m%d")
+    """(가장 최근 봉, 그 전 봉) 튜플을 반환. 실패 시 (None, None)."""
+    now = datetime.now(KST)
+    end = now.strftime("%Y%m%d")
+    start = (now - timedelta(days=14)).strftime("%Y%m%d")
     url = CHART_URL.format(code=code, start=start, end=end)
 
     try:
@@ -104,9 +107,8 @@ def parse_codes(codes_raw: str):
 
 
 def build_message(pairs) -> str:
-    from datetime import datetime
-
-    lines = [f"🔔 {datetime.now():%Y-%m-%d} 개장 시초가 (네이버)"]
+    now = datetime.now(KST)
+    lines = [f"🔔 {now:%Y-%m-%d} 개장 시초가 (네이버)"]
     alerts = []
 
     for code, name in pairs:
@@ -114,6 +116,11 @@ def build_message(pairs) -> str:
         label = f"{name}({code})" if name != code else code
         if today is None:
             lines.append(f"\n[{label}] 데이터 없음 (조회 실패/휴장 가능)")
+            continue
+
+        # 최근 봉이 오늘 것이 아니면 지난 시세를 오늘 시초가로 보내지 않는다.
+        if str(today[0]) != f"{now:%Y%m%d}":
+            lines.append(f"\n[{label}] 오늘 시세 없음 (휴장일이거나 아직 반영 전)")
             continue
 
         # today = [날짜, 시가, 고가, 저가, 현재가, 거래량, ...]

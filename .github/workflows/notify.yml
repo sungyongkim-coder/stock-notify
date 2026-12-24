@@ -1,16 +1,25 @@
 name: Stock Notify
 
+run-name: Stock Notify (${{ inputs.slot || (github.event.schedule == '37 0 * * 1-5' && 'open') || 'close' }})
+
 on:
+  # 정시 알림은 외부 예약 작업이 workflow_dispatch 로 실행한다.
+  #   평일 KST 09:05 → slot=open, 평일 KST 16:30 → slot=close
+  # GitHub 자체 예약은 몇 시간씩 밀리므로, 정시 실행이 빠졌을 때만 보내는 예비용이다.
   schedule:
-    # ── 오전 개장용 (네이버 소스, 시초가) ───────────────────────────
-    # 목표 KST 09:00. 혼잡한 정각(UTC 00:00)을 피해 UTC 23:47(전일)로 예약.
-    # UTC 23:47 + 9h = KST 08:47. 요일 0-4(일~목)는 KST로 월~금이 됨.
-    # 조금 밀려도 오전 중 도착하도록 목표보다 앞당겨 잡음.
-    - cron: "47 23 * * 0-4"
-    # ── 오후 마감용 (KRX 공식 API, 시가/종가/거래대금/5% 변동) ──────
-    # 목표 KST 16:30. UTC 07:33(=KST 16:33)로, 붐비는 30/00분에서 살짝 비켜서.
-    - cron: "33 7 * * 1-5"
-  workflow_dispatch: {}   # 수동 실행 버튼
+    - cron: "37 0 * * 1-5"   # KST 09:37 (예비, open)
+    - cron: "7 8 * * 1-5"    # KST 17:07 (예비, close)
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "보낼 알림 (both: 둘 다, open: 시초가, close: 종가)"
+        type: choice
+        options: [both, open, close]
+        default: both
+
+permissions:
+  contents: read
+  actions: read   # 정시 실행이 이미 성공했는지 확인용
 
 jobs:
   notify:
@@ -27,27 +36,38 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      # 실행 시점의 '한국시간(KST) 시각'으로 오전/오후를 판단한다.
-      # UTC 시(hour)로 판단하면 실행이 몇 시간 밀렸을 때 오전 작업이 오후로
-      # 오인될 수 있으므로, KST 기준 12시 이전이면 오전(네이버 시초가),
-      # 이후면 오후(KRX 마감)로 처리한다.
-      # - 수동 실행(workflow_dispatch) → 둘 다 실행
-      - name: Run notifier
+      # 어떤 알림을 보낼지는 실행된 시각이 아니라 '어느 예약이었는지'로 정한다.
+      # 그래야 실행이 몇 시간 밀려도 오전/오후 알림이 뒤바뀌지 않는다.
+      - name: Decide slot
+        id: slot
         env:
+          GH_TOKEN: ${{ github.token }}
+          SLOT: ${{ inputs.slot || (github.event.schedule == '37 0 * * 1-5' && 'open') || 'close' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            SINCE=$(date -u -d '14 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+            DONE=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/notify.yml/runs?event=workflow_dispatch&status=success&per_page=30" \
+              --jq "[.workflow_runs[] | select(.created_at >= \"$SINCE\") | select(.display_title | contains(\"($SLOT)\"))] | length" || echo 0)
+            if [ "${DONE:-0}" -gt 0 ]; then
+              echo "정시 실행에서 이미 보냈으므로 건너뜁니다. ($SLOT)"
+              SLOT=skip
+            fi
+          fi
+          echo "slot=$SLOT" >> "$GITHUB_OUTPUT"
+
+      - name: Run notifier
+        if: steps.slot.outputs.slot != 'skip'
+        env:
+          SLOT: ${{ steps.slot.outputs.slot }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           KRX_OPENAPI_KEY: ${{ secrets.KRX_OPENAPI_KEY }}
           STOCK_CODES: "347890:엠엑스온, 007820:엠엑스로보틱스, 003350:한국화장품제조, 107600:새빗켐"   # 코드:이름 (이름 생략 가능)
         run: |
-          HOUR_KST=$(TZ=Asia/Seoul date +%H)
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "수동 실행: 오전/오후 스크립트 모두 실행"
-            python stock_notify_open.py || true
-            python stock_notify.py
-          elif [ "$HOUR_KST" -lt 12 ]; then
-            echo "오전(KST ${HOUR_KST}시): 네이버 시초가 스크립트 실행"
-            python stock_notify_open.py
-          else
-            echo "오후(KST ${HOUR_KST}시): KRX 공식 API 스크립트 실행"
-            python stock_notify.py
-          fi
+          case "$SLOT" in
+            open)  python stock_notify_open.py ;;
+            close) python stock_notify.py ;;
+            both)
+              python stock_notify_open.py || true
+              python stock_notify.py ;;
+          esac
