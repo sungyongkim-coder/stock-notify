@@ -1,6 +1,16 @@
 {
  "items": [
   {
+   "no": "2341",
+   "name": "제논",
+   "competition": 65.52,
+   "lockup": 0.0,
+   "float": 29.07,
+   "listed": "2026-12-24",
+   "first_day_open": 216.2,
+   "first_day_close": 185.6
+  },
+  {
    "no": "2362",
    "name": "엠디에스코리아",
    "competition": 879.92,
