@@ -4,7 +4,7 @@ run-name: Stock Notify (${{ inputs.slot || (github.event.schedule == '37 0 * * 1
 
 on:
   # 정시 알림은 외부 예약 작업이 workflow_dispatch 로 실행한다.
-  #   평일 KST 09:05 → slot=open, 평일 KST 16:30 → slot=close
+  #   평일 KST 09:05 → slot=open, 평일 KST 16:33 → slot=close
   # GitHub 자체 예약은 몇 시간씩 밀리므로, 정시 실행이 빠졌을 때만 보내는 예비용이다.
   schedule:
     - cron: "37 0 * * 1-5"   # KST 09:37 (예비, open)
