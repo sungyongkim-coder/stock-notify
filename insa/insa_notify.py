@@ -239,11 +239,20 @@ def build_messages(chosen, categories, now):
 
 
 def send(token, chat_id, text):
-    response = requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        json={"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True},
-        timeout=20,
-    )
+    for wait in (5, 15, 30, None):
+        try:
+            response = requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True},
+                timeout=20,
+            )
+            break
+        except requests.ConnectionError as error:
+            # 텔레그램 서버와의 연결이 순간적으로 끊기면 잠시 쉬었다가 다시 보낸다.
+            if wait is None:
+                raise SystemExit(f"텔레그램 연결 실패: {type(error).__name__}")
+            print(f"텔레그램 연결 끊김, {wait}초 뒤 재시도", file=sys.stderr)
+            time.sleep(wait)
     if not response.ok:
         # 예외 메시지에는 토큰이 든 주소가 들어가므로 본문만 남긴다.
         raise SystemExit(f"텔레그램 발송 실패 {response.status_code}: {response.text}")
